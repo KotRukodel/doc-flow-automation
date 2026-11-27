@@ -1,37 +1,45 @@
 flowchart TD
-    subgraph Input
-        A[Source Code] --> B[Existing Docs]
-        C[User Feedback] --> B
+    %% Triggers
+    GH["GitHub Push / Pull Request<br/>(*.md changes)"] --> Router["Event Router<br/>(GITHUB_EVENT_PATH / Webhook)"]
+
+    %% Two execution paths
+    Router -->|"GitHub Actions / CLI"| PyEngine["doc_process_flow_langchain.py<br/>(DocumentationReviewPipeline)"]
+    Router -->|"n8n Webhook"| N8nNode["n8n Event Router<br/>(Extract PR / Push Payload)"]
+
+    %% RAG Indexing & Retrieval (Python Path)
+    subgraph RAG["RAG Knowledge Base (./docs)"]
+        DocsDir["Markdown Docs<br/>(./docs/**/*.md)"] --> Loader["DirectoryLoader + TextLoader"]
+        Loader --> Splitter["RecursiveCharacterTextSplitter<br/>(chunk_size=1000, overlap=200)"]
+        Splitter --> Embed["OpenAIEmbeddings<br/>(text-embedding-3-small)"]
+        Embed --> Chroma[("ChromaDB VectorStore")]
     end
 
-    subgraph LangChain Processing
-        D[Document Loader] --> E[Text Splitter]
-        E --> F[Vector Store]
-        F --> G[Content Generator]
-    end
+    Diff["Git Diff / Target Markdown"] --> PyEngine
+    Chroma <-->|"_retrieve_context(top_k=4)"| PyEngine
 
-    subgraph n8n Workflow
-        H[Git Webhook] --> I[Quality Check]
-        I --> J[AI Review]
-        J --> K{Review Pass?}
-        K -->|Yes| L[Update Docs]
-        K -->|No| M[Return for Edits]
-        M --> I
-    end
+    %% LCEL & Structured Output
+    PyEngine --> LCEL["LCEL Chain:<br/>ChatPromptTemplate | ChatOpenAI<br/>.with_structured_output(DocReviewResult)"]
+    N8nNode --> N8nLLM["OpenAI Chat Completions<br/>POST /v1/chat/completions<br/>response_format: json_object"]
 
-    subgraph Output
-        N[Published Docs]
-        O[Interactive Guides]
-        P[API Reference]
-    end
+    LCEL --> Schema["Structured Output (Pydantic v2)<br/>verdict: PASS | FAIL<br/>score: 0..100, issues[]"]
+    N8nLLM --> N8nParse["Parse Review JSON<br/>& Render Markdown Report"]
+    N8nParse --> Schema
 
-    B --> D
-    G --> H
-    L --> N
-    L --> O
-    L --> P
-    
-    style Input fill:#e1f5fe
-    style LangChain Processing fill:#fff3e0
-    style n8n Workflow fill:#f3e5f5
-    style Output fill:#e8f5e9
+    %% CI/CD Decision Gate
+    Schema --> Gate{"CI Gate:<br/>verdict == PASS<br/>and score >= 70?"}
+
+    Gate -->|"Yes"| PassAction["Exit 0 (Allow Merge)<br/>+ PR Summary / GitHub Status: success"]
+    Gate -->|"No (--strict)"| FailAction["Exit 1 (Block PR in CI/CD)<br/>+ Create GitHub Issue / PR Comment"]
+
+    %% Styling
+    classDef trigger fill:#1f2937,stroke:#60a5fa,color:#f9fafb,stroke-width:2px;
+    classDef engine fill:#0f172a,stroke:#38bdf8,color:#f8fafc,stroke-width:1.5px;
+    classDef storage fill:#1e1b4b,stroke:#818cf8,color:#eef2ff,stroke-width:1.5px;
+    classDef pass fill:#064e3b,stroke:#34d399,color:#ecfdf5,stroke-width:2px;
+    classDef fail fill:#7f1d1d,stroke:#f87171,color:#fef2f2,stroke-width:2px;
+
+    class GH,Router trigger;
+    class PyEngine,N8nNode,LCEL,N8nLLM,N8nParse,Schema engine;
+    class DocsDir,Loader,Splitter,Embed,Chroma storage;
+    class PassAction pass;
+    class FailAction fail;
