@@ -1,0 +1,13 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Generated review artifacts & local vector store
+review_report.json
+review_report.md
+.chroma_db/
+
+# Environment
+.env
